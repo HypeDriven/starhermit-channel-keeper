@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { codeKeys, audit } from './i18n-common.mjs';
+import { codeKeys, audit, LOCALES } from './i18n-common.mjs';
 import { TUTORIALS, CHALLENGES, PRACTICE_DIFFICULTIES, ACHIEVEMENTS } from '../js/content.js';
 
 const ROOT = new URL('../', import.meta.url);
@@ -20,10 +20,27 @@ export function usedKeys() {
   for (const c of CHALLENGES) { keys.add(c.name); keys.add(c.goal); }
   for (const p of PRACTICE_DIFFICULTIES) keys.add(p.name);
   for (const a of ACHIEVEMENTS) { keys.add(a.name); keys.add(a.desc); }
-  ['none'].forEach((k) => keys.add(k));
+  ['none', 'Fill the same well with a tighter dig budget.', 'Plan the whole route before releasing the water.'].forEach((k) => keys.add(k));
   return [...keys].filter((k) => /[A-Za-z]/.test(k) && !k.startsWith('starhermit.')).sort();
 }
 
 test('every used key is translated in every locale; placeholders and markup intact', () => {
   assert.deepEqual(audit(JSON.parse(read('assets/strings.json')), usedKeys()), []);
+});
+
+test('new flow, marker, rush, and replay copy ships in every playable locale', () => {
+  const tables = JSON.parse(read('assets/strings.json'));
+  const keys = [
+    ...CHALLENGES.filter((level) => level.markers?.length || level.aux).flatMap((level) => [level.name, level.goal]),
+    'Markers', 'Spring left', 'Vapor', 'Amber flow', 'Channels mixed', 'Marker missed',
+    'Time left {n}s', 'Rule replay', 'Original plot', 'Rule replay cleared',
+    'The two flows met and spoiled the well.', 'Time ran out before the spring dried. Each collected marker scores one point.',
+  ];
+  for (const locale of LOCALES) {
+    const runtime = JSON.parse(read(`assets/l10n/strings/${locale}.json`));
+    for (const key of keys) {
+      assert.ok(tables[locale][key], `${locale}: ${key}`);
+      assert.equal(runtime[key], tables[locale][key], `${locale}: runtime copy for ${key}`);
+    }
+  }
 });

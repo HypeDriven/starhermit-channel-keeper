@@ -12,7 +12,7 @@
 | Genre | Gravity flow puzzle (falling-sand water on a grid) |
 | Players | 1; asynchronous local score boards |
 | Session | Lessons ~1–2 min; Journey/Daily/Challenge rounds 2–5 min; a title-to-results loop under 90 s on tutorial 1 |
-| Platforms | The StarHermit engine 1.55.0 (host API 1.55): natively in the StarHermit client and in browsers through the engine's web runtime (keyboard, mouse, gamepad, touch), portrait and landscape |
+| Platforms | The StarHermit engine 1.58.0 (host API 1.58): natively in the StarHermit client and in browsers through the engine's web runtime (keyboard, mouse, gamepad, touch), portrait and landscape |
 | Rendering | `starhermit:scene` (three.js-shaped): instanced meshes with WGSL material hooks, ACES tone mapping, image-based light, the runtime's post effects (ambient occlusion, bloom, grade, FXAA/SMAA/MSAA) per graphics level; UI on `starhermit:ui` |
 | Simulation | Fixed 220 ms tick, fully deterministic, replay-hash verified |
 
@@ -20,7 +20,7 @@
 
 | Path | Responsibility |
 |---|---|
-| `starhermit.txt` | Manifest: `launch=index.html`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`, `server=score-script.js`, ten `control.*` actions with `engine.gamepad.*` defaults |
+| `starhermit.txt` | Manifest: `launch=index.html`, `engine.entry=native/main.ts`, `engine.version=1.58.0`, `engine.minor=58`, capabilities `platform,storage,clipboard`, `server=score-script.js`, ten `control.*` actions with `engine.gamepad.*` defaults |
 | `native/main.ts` | Entry module: screen flow, cursor and input (actions, pointer, touch), digging/release/undo/hint/fast-forward, replay viewer, lessons, outcomes, boards, snapshot, lifecycle; the flow advances on the runtime's fixed 60 Hz steps |
 | `native/screens.ts` | Every screen, the HUD rails, touch tray, Info drawer, toast/captions and sheets (pause, results, settings, help, achievements, score chase) on `starhermit:ui` |
 | `native/render.ts` | The dig face on `starhermit:scene`: cells, water, spikes, pipe, well, cavern, boulders, cursor, ghost, particles, motes, camera fit/transition/shake, picking, the per-level look |
@@ -130,7 +130,7 @@ Won before lost; higher total; fewer invalid actions; fewer ticks; then session 
 | Journey | 40 generated stages, fixed seeds | no | from tier 1 | local board `journey` | Sequential unlock: stages after the first incomplete one are locked |
 | Daily | one generated board per UTC day | no | yes | local board `daily-<key>` | Title button shows the key; server clock offset applied |
 | Practice | generated, 3 difficulties, random seed | yes | yes | no | Never posts to boards |
-| Challenge | 6 authored parameter sets | no | per level | local board `challenge-<id>` | `Blind Commit` forbids mid-flow carving |
+| Challenge | 10 authored plots | no | per level | local board `challenge-<id>` | `Blind Commit` forbids mid-flow carving |
 | Score Chase | overlay of local boards | – | – | – | Top 10 rows per board id |
 
 **Journey curve** (`journeyParams`, tier = ⌊i/4⌋, every fourth stage is "Mastery n"): width 8→12, height 9→16, rock density 0.04→0.148, foul pools from tier 1 (1→5, +1 on mastery, size 2→5), packed clay from tier 2, budget slack 5→1 (mastery: 1), spring 50→122 units, well need 16→52, par 90→216 ticks (mastery ×0.85), max ticks 320→500, themes bedrock → aquifer → ember → frost → verdant. Every stage passes `validateLevel` (one spring, one well, gravity-reachable clean route, auto-solve wins within `maxTicks`).
@@ -140,6 +140,12 @@ Won before lost; higher total; fewer invalid actions; fewer ticks; then session 
 **Practice**: Easy 7×9 no hazards, slack 6; Medium 9×11, 2 pools, clay; Hard 11×13, 4 pools, slack 2.
 
 **Achievements** (`ACHIEVEMENTS`): First Flow, Rule Scholar (all lessons), Three-Day Keeper (3 daily days), Deep Delver (20 journey stages), Reservoir (500 clean units), Crystal Clear (10 zero-contamination wins). Unlocks are idempotent and local.
+
+Trail Marker requires clean water to pass through a marked side channel before the well can count as complete. Rush Dig starts with the spring already flowing. Each marker reached by clean water before the spring runs dry is worth one point. The rush also ends at its tick limit so a blocked channel cannot keep the round open indefinitely.
+
+Clearing a Journey plot unlocks its rule replay in the result card and the completed plot’s picker. The replay uses the same terrain, spring, well, and seed with a tighter dig budget. A plot already at its minimum budget instead requires every cut before release. The replay keeps a separate challenge record.
+
+Twin Inlets adds a falling amber stream, and Updraft adds vapor that rises from a lower vent. Each has a separate inlet and quota. The player must meet both quotas while keeping the streams apart. When they meet, the well is spoiled and the result identifies the contact cell.
 
 ## 6. Controls and interaction
 
@@ -264,7 +270,7 @@ Nine locales ship: **en-US, en-GB, es-419, es-ES, de-DE, fr-FR, fr-CA, pt-BR, it
 
 ## 12. StarHermit integration
 
-The game is an engine script game (`engine.entry=native/main.ts`); browsers open the loader `index.html` that `npm run package` writes, which pins engine 1.55.0 on wiki.starhermit.com by hash.
+The game is an engine script game (`engine.entry=native/main.ts`); browsers open the loader `index.html` that `npm run package` writes, which pins engine 1.58.0 on wiki.starhermit.com by hash.
 
 | Feature | Used | How |
 |---|---|---|
@@ -337,20 +343,20 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.58.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.58.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
 Browser rendering uses the engine's asynchronous pipeline creation so newly encountered materials do not stall the page. Native play retains the engine's synchronous pipeline behavior.
 
-**Frame rate (host API 1.55 `setTargetFps`).** The game caps itself at 30 frames a second on the title (a flat screen; the board is not drawn) and, under a finger (`primaryPointer() === "coarse"`), on the phone graphics levels (`levelIndex` ≤ 3), where steady 33 ms frames replace 33/50 ms jitter; elsewhere there is no game cap. The flow stays on its fixed steps whatever the frame rate. The engine sets the cap aside while its menus are open, and the player's Frame rate limit still applies.
+**Frame rate (host API 1.58 `setTargetFps`).** The game caps itself at 30 frames a second on the title (a flat screen; the board is not drawn) and, under a finger (`primaryPointer() === "coarse"`), on the phone graphics levels (`levelIndex` ≤ 3), where steady 33 ms frames replace 33/50 ms jitter; elsewhere there is no game cap. The flow stays on its fixed steps whatever the frame rate. The engine sets the cap aside while its menus are open, and the player's Frame rate limit still applies.
 
-**Still scenery and the engine clock (host API 1.55).** The cavern wall, floor and boulders, the cell blocks (whose instances change only when a cell does), the foul-pocket spikes and the spring's pipe are `movable = false`. The water's ripple runs on the engine's `frame_time()` less an offset, held while the board is hidden or motion is reduced, so its material is sent only when the ripple starts or holds, not every frame. The water fill, the well's ring and the effects stay movable.
+**Still scenery and the engine clock (host API 1.58).** The cavern wall, floor and boulders, the cell blocks (whose instances change only when a cell does), the foul-pocket spikes and the spring's pipe are `movable = false`. The water's ripple runs on the engine's `frame_time()` less an offset, held while the board is hidden or motion is reduced, so its material is sent only when the ripple starts or holds, not every frame. The water fill, the well's ring and the effects stay movable.
 
 Higher graphics tiers use native per-object motion blur for moving pieces and effects. Camera motion stays sharp, lower tiers omit the effect, and the runtime's Motion blur and Reduce motion preferences remain authoritative.
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+On engine 1.58.0 (host API minor 58), slow devices get the engine's resolution and quality budget at the lowest graphics levels.

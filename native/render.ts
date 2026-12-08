@@ -47,8 +47,8 @@ import { makeRng } from "../js/rng.js";
 import type { Look } from "./quality.ts";
 
 type Theme = ReturnType<typeof getTheme>;
-export interface Level { id: string; seed: number; w: number; h: number; cells: number[]; theme?: string }
-export interface BoardState { cells: number[]; clean: number[]; dirty: number[] }
+export interface Level { id: string; seed: number; w: number; h: number; cells: number[]; theme?: string; markers?: { x: number; y: number }[]; aux?: { kind: string } }
+export interface BoardState { cells: number[]; clean: number[]; dirty: number[]; markers?: number[]; aux?: { fill: number[]; mixCell: number | null } }
 export interface RulesEvent { t: string; x?: number; y?: number; hard?: boolean; clean?: number; won?: boolean }
 
 const PI = Math.PI;
@@ -210,11 +210,14 @@ let envTex: Texture | null = null;
 
 let cellMesh: InstancedMesh | null = null;
 let waterMesh: InstancedMesh | null = null;
+let secondMesh: InstancedMesh | null = null;
+let mixRing: Mesh | null = null;
 let decor: number[] = [];
 let prevFill: number[] = [], curFill: number[] = [], curDirty: boolean[] = [];
 let lastCells: number[] = [];
 let fillAlpha = 1;
 let targetRing: Mesh | null = null;
+const markerRings: { cell: number; mesh: Mesh }[] = [];
 let sourceGlow: PointLight | null = null;
 let selOutline: LineSegments | null = null;
 let selRing: Mesh<MeshBasicMaterial> | null = null;
@@ -283,11 +286,20 @@ export function loadLevel(lv: Level): void {
   scene.fog = new Fog(theme.fog, 30, 90);
   if (!look) return;
   disposeGroup(boardGroup);
+  markerRings.length = 0;
   disposeGroup(envGroup);
   disposeGroup(fxGroup);
   for (const t of grainMaps) t.dispose();
   grainMaps.clear();
   const { w, h } = lv;
+  for (const { x, y } of lv.markers ?? []) {
+    const ring = new Mesh(new RingGeometry(0.21, 0.32, 24), new MeshBasicMaterial({ color: 0xffd661, side: DoubleSide, depthTest: false }));
+    const [px, py] = cellXY(x, y);
+    ring.position.set(px, py, 1.6);
+    ring.renderOrder = 8;
+    markerRings.push({ cell: y * w + x, mesh: ring });
+    boardGroup.add(ring);
+  }
   const n = w * h;
   const rng = makeRng(lv.seed, "decor"); // decoration stream only
   const detailed = look.detailed;
@@ -313,6 +325,19 @@ export function loadLevel(lv: Level): void {
   waterMat.hooks = waterHooks;
   waterMesh = new InstancedMesh(new BoxGeometry(0.8, 0.8, 0.34), waterMat, n);
   boardGroup.add(waterMesh);
+  secondMesh = null;
+  mixRing = null;
+  if (lv.aux) {
+    const rising = lv.aux.kind === "vapor";
+    const material = new MeshBasicMaterial({ color: rising ? 0xd7bafb : 0xffbb50, transparent: true, opacity: 0.84 });
+    const geometry = rising ? new SphereGeometry(0.44, 12, 8) : new BoxGeometry(0.75, 0.78, 0.32);
+    secondMesh = new InstancedMesh(geometry, material, n);
+    boardGroup.add(secondMesh);
+    mixRing = new Mesh(new RingGeometry(0.32, 0.47, 12), new MeshBasicMaterial({ color: 0xff916b, side: DoubleSide, depthTest: false }));
+    mixRing.visible = false;
+    mixRing.renderOrder = 9;
+    boardGroup.add(mixRing);
+  }
   prevFill = new Array<number>(n).fill(0);
   curFill = new Array<number>(n).fill(0);
   curDirty = new Array<boolean>(n).fill(false);
@@ -359,6 +384,15 @@ export function loadLevel(lv: Level): void {
       sourceGlow = new PointLight(colorOf("water"), 6, 6);
       sourceGlow.position.set(wx, wy, 1.2);
       boardGroup.add(sourceGlow);
+    } else if (t === CELL.AUX_SOURCE || t === CELL.AUX_TARGET) {
+      const rising = lv.aux?.kind === "vapor";
+      const color = rising ? 0xe2ccff : 0xffc76a;
+      const source = t === CELL.AUX_SOURCE;
+      const marker = new Mesh(source ? new ConeGeometry(0.3, 0.62, 4) : new RingGeometry(0.27, 0.47, 4),
+        new MeshBasicMaterial({ color, side: DoubleSide }));
+      marker.position.set(wx, wy, 0.85);
+      marker.rotation.z = source ? (rising ? 0 : PI) : PI / 4;
+      boardGroup.add(marker);
     } else if (t === CELL.TARGET) {
       const ring = new Mesh(new TorusGeometry(0.42, 0.08, 16, 40), new MeshPhysicalMaterial({
         color: colorOf("target"), emissive: colorOf("target"), emissiveIntensity: 1.25, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.1,
@@ -472,11 +506,12 @@ function paintCells(cells: number[]): void {
       case CELL.HARD: offsetL(theme.hard, (jitter - 0.5) * 0.08, _c); break;
       case CELL.CONTAM: offsetL(theme.channel, -0.02, _c); break;
       case CELL.SOURCE: _c.set(theme.rock); break;
-      case CELL.CHANNEL: case CELL.TARGET: _c.set(theme.channel); break;
+      case CELL.CHANNEL: case CELL.TARGET: case CELL.AUX_SOURCE: case CELL.AUX_TARGET: _c.set(theme.channel); break;
       default: _c.set(theme.soil);
     }
     cellMesh.setColorAt(i, _c);
-    const kind = t === CELL.HARD ? 2 : (t === CELL.CHANNEL || t === CELL.CONTAM || t === CELL.TARGET) ? 3 : 1;
+    const kind = t === CELL.HARD ? 2 : (t === CELL.CHANNEL || t === CELL.CONTAM || t === CELL.TARGET ||
+      t === CELL.AUX_SOURCE || t === CELL.AUX_TARGET) ? 3 : 1;
     cellMesh.setCustomAt(i, _v4.set(kind, 0, 0, 0));
   }
   cellMesh.instanceMatrix.needsUpdate = true;
@@ -491,6 +526,7 @@ function paintCells(cells: number[]): void {
  */
 export function syncState(next: BoardState, prev: BoardState | null, alpha: number): void {
   if (!level || !cellMesh) return;
+  for (const marker of markerRings) marker.mesh.visible = next.markers?.includes(marker.cell) ?? false;
   let changed = lastCells.length !== next.cells.length;
   for (let i = 0; !changed && i < next.cells.length; i++) if (next.cells[i] !== lastCells[i]) changed = true;
   if (changed) paintCells(next.cells);
@@ -502,6 +538,29 @@ export function syncState(next: BoardState, prev: BoardState | null, alpha: numb
   }
   fillAlpha = alpha;
   paintWater();
+  if (secondMesh && next.aux) {
+    const rising = level.aux?.kind === "vapor";
+    for (let i = 0; i < n; i++) {
+      const after = next.aux.fill[i]!;
+      const before = prev?.aux?.fill[i] ?? after;
+      const amount = before + (after - before) * alpha;
+      const h = Math.max(0.0001, amount / CELL_CAP);
+      const [x, y] = cellXY(i % level.w, Math.floor(i / level.w));
+      _q.identity();
+      _s.set(amount > 0 ? 0.96 : 0.0001, h, 0.65);
+      _v3.set(x, y + (rising ? 1 : -1) * (1 - h) * 0.31, amount > 0 ? 0.62 : -10);
+      secondMesh.setMatrixAt(i, _m4.compose(_v3, _q, _s));
+    }
+    secondMesh.instanceMatrix.needsUpdate = true;
+  }
+  if (mixRing) {
+    const index = next.aux?.mixCell;
+    mixRing.visible = index != null;
+    if (index != null) {
+      const [x, y] = cellXY(index % level.w, Math.floor(index / level.w));
+      mixRing.position.set(x, y, 1.5);
+    }
+  }
 }
 
 function paintWater(): void {

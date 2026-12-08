@@ -41,7 +41,7 @@ import * as ui from "starhermit:ui";
 import { requestSignIn } from "starhermit:platform";
 import { TextureLoader, type Texture } from "starhermit:scene";
 import { PHASE } from "../js/rules.js";
-import { ACHIEVEMENTS, CHALLENGES, CONTENT_VERSION, JOURNEY, PRACTICE_DIFFICULTIES, TUTORIALS } from "../js/content.js";
+import { ACHIEVEMENTS, CHALLENGES, CONTENT_VERSION, JOURNEY, PRACTICE_DIFFICULTIES, TUTORIALS, ruleReplayLevel } from "../js/content.js";
 import { loadBoards } from "../js/storage.js";
 import { N, tr } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -49,7 +49,7 @@ import * as render from "./render.ts";
 import {
   achievements, app, boardRank, cellInfo, closeOverlay, doHint, doRelease, doSkip, doUndo, eraseProgress, explainReason, game,
   goTitle, hasSnapshot, levelGoal, levelName, nextLevel, openLevels, openOverlay, pauseGame, progress, replayTutorials,
-  restartRound, resumeGame, resumeSnapshot, leaveRound, settings, showScreen, startDaily, startJourney, startLevel,
+  restartRound, resumeGame, resumeSnapshot, leaveRound, settings, showRuleChoice, showScreen, startDaily, startJourney, startLevel, startRuleReplay,
   startPractice, todayKey, toast, toastUp, topOverlay, tutorialsDone, watchReplay, type Level, type Mode, type OverlayName,
 } from "./main.ts";
 import { COLORS } from "./style.ts";
@@ -312,17 +312,24 @@ function levelsScreen(L: Layout): void {
               const cls = ["btn", "level-item", ...(d ? ["level-done"] : []), ...(lv.name.startsWith("Mastery") ? ["level-mastery"] : [])];
               const inner = cw - 22;
               const name = levelName(lv);
-              const meta = `${lv.w}×${lv.h} · ` + tr("need {n}", { n: lv.targetNeed });
+              const meta = `${lv.w}×${lv.h} · ` + (lv.rush ? `${tr("Markers")} ${lv.markers?.length ?? 0}` : tr("need {n}", { n: lv.targetNeed }));
               const aria = [name, meta, d ? tr("complete") : "", locked ? tr("locked") : ""].filter(Boolean).join(", ");
               if (ui.style(...__l10nStyle(cls), __l10nStyle({ width: cw })).id(`level-${idx}`).button(aria, {
                 disabled: locked,
                 content: () => ui.column(`level-${idx}-face`, () => {
                   para(name, inner, "level-name");
                   para(meta, inner, "level-meta");
+                  if (lv.markers?.length || lv.aux) para(levelGoal(lv), inner, "level-meta");
                   if (d) ui.style(__l10nStyle("level-stars")).label("✓" + (best ? " · " + tr("best {n}", { n: fmtInt(best) }) : ""));
+                  if (mode === "journey" && p.challengesCompleted[`rule-${lv.id}`]) {
+                    para(tr("Rule replay cleared"), inner, "level-meta");
+                  }
                   if (locked) ui.style(__l10nStyle("level-meta")).label(tr("locked"));
                 }, { spacing: 2, width: inner }),
-              }) && !locked) startLevel(lv, mode as Mode);
+              }) && !locked) {
+                if (mode === "journey" && d) showRuleChoice(lv);
+                else startLevel(lv, mode as Mode);
+              }
             });
           }, { spacing: gap, align: "stretch" });
         }
@@ -334,13 +341,23 @@ function levelsScreen(L: Layout): void {
 
 // ------------------------------------------------------------------ play
 const phaseOf = (): string => (game.session ? String(game.session.phase) : "");
+function rushTime(): string {
+  const sess = game.session!;
+  return tr("Time left {n}s", { n: Math.max(0, Math.ceil((sess.state.maxTicks - sess.state.tick) * sess.tickMs / 1000)) });
+}
+function auxiliaryProgress(): string {
+  const aux = game.session?.state.aux;
+  if (!aux) return "";
+  const label = aux.kind === "vapor" ? tr("Vapor") : tr("Amber flow");
+  return `${label} ${aux.delivered}/${aux.need}`;
+}
 function objectiveRail(w: number, withLesson: boolean): void {
   const s = game.session!.state;
   ui.style(__l10nStyle("rail-h")).label(tr("Objective").toUpperCase());
   para(levelGoal(game.level), w, "body", "hud-objective");
   const need = s.targetNeed || 1;
   const kw = 84;
-  ui.row("hud-delivered", () => {
+  if (!s.rush) ui.row("hud-delivered", () => {
     ui.style(__l10nStyle("hud-k"), __l10nStyle({ width: kw })).label(tr("Delivered"));
     const bw = Math.max(40, w - kw - 70);
     ui.widget(tr("Delivered"), {
@@ -357,8 +374,15 @@ function objectiveRail(w: number, withLesson: boolean): void {
     ui.row(id, () => { ui.style(__l10nStyle("hud-k"), __l10nStyle({ width: kw })).label(k); ui.style(__l10nStyle("hud-v")).id(`${id}-v`).label(String(v)); }, { spacing: 8, align: "center" });
   };
   stat("hud-budget", tr("Dig budget"), s.budget);
-  stat("hud-dirty", tr("Fouled"), fmtInt(s.deliveredDirty));
-  stat("hud-tick", tr("Tick"), s.tick);
+  if (s.aux) para(auxiliaryProgress(), w, "body", "hud-secondary");
+  if (s.markers) stat("hud-markers", tr("Markers"), `${s.collectedMarkers ?? 0} / ${(s.collectedMarkers ?? 0) + s.markers.length}`);
+  if (s.rush) {
+    stat("hud-source", tr("Spring left"), s.sourceLeft);
+    para(rushTime(), w, "body", "hud-rush-time");
+  } else {
+    stat("hud-dirty", tr("Fouled"), fmtInt(s.deliveredDirty));
+    stat("hud-tick", tr("Tick"), s.tick);
+  }
   if (withLesson) lessonCard(w, "tutorial-panel");
 }
 function lessonCard(w: number, cls: string): void {
@@ -376,11 +400,11 @@ function actions(): Action[] {
   const legal = s.legal();
   const free = !game.watching;
   const list: Action[] = [
-    { id: "btn-release", text: tr("Release water"), key: keyOf("release"), primary: true, enabled: legal.canRelease && free, act: doRelease },
+    ...(!s.state.rush ? [{ id: "btn-release", text: tr("Release water"), key: keyOf("release"), primary: true, enabled: legal.canRelease && free, act: doRelease }] : []),
     { id: "btn-undo", text: tr("Undo"), key: keyOf("undo"), enabled: legal.canUndo && free, act: doUndo },
     { id: "btn-hint", text: tr("Hint"), key: keyOf("hint"), enabled: free && phaseOf() !== PHASE.WON && phaseOf() !== PHASE.LOST, act: doHint },
   ];
-  if (phaseOf() === PHASE.FLOWING && free) list.push({ id: "btn-skip", text: tr("Fast-forward"), key: "", enabled: true, act: doSkip });
+  if (phaseOf() === PHASE.FLOWING && free && !s.state.rush) list.push({ id: "btn-skip", text: tr("Fast-forward"), key: "", enabled: true, act: doSkip });
   list.push({ id: "btn-camera", text: tr("Reset camera"), key: keyOf("camera"), enabled: true, act: render.resetCamera });
   list.push({ id: "btn-pause", text: tr("Pause"), key: keyOf("pause"), enabled: free, act: pauseGame });
   return list;
@@ -423,7 +447,7 @@ function playScreen(L: Layout): void {
     const legal = s.legal();
     const tray: Btn[] = [
       { id: "tray-info", text: tr("Info"), act: () => openOverlay("info") },
-      { id: "tray-release", text: tr("Release"), style: ["btn", "btn-tray", "btn-primary"], disabled: !legal.canRelease || game.watching, act: doRelease },
+      ...(!s.state.rush ? [{ id: "tray-release", text: tr("Release"), style: ["btn", "btn-tray", "btn-primary"], disabled: !legal.canRelease || game.watching, act: doRelease }] : []),
       { id: "tray-undo", text: tr("Undo"), disabled: !legal.canUndo || game.watching, act: doUndo },
       { id: "tray-hint", text: tr("Hint"), disabled: game.watching, act: doHint },
       { id: "tray-pause", text: tr("Pause"), disabled: game.watching, act: pauseGame },
@@ -444,6 +468,26 @@ function playScreen(L: Layout): void {
       }, { spacing: gap, align: "center", width: L.lw - pad * 2 });
     }, { style: "tray", width: L.lw, height: trayH });
     freeH = L.lh - trayH;
+    if (s.state.aux) {
+      const water = `${tr("Delivered")} ${s.state.deliveredClean}/${s.state.targetNeed}`;
+      const rail = ui.place("secondary-status", { anchor: "top-start", x: L.ox + 8, y: L.oy + 8 }, () => {
+        para(`${water} · ${auxiliaryProgress()}`, L.lw - 18, "body", "hud-secondary");
+      });
+      freeY = rail.height / L.sc + 16;
+      freeH -= freeY;
+    }
+    if (s.state.markers) {
+      const total = (s.state.collectedMarkers ?? 0) + s.state.markers.length;
+      const status = `${tr("Markers")} ${s.state.collectedMarkers ?? 0}/${total}`;
+      const rail = ui.place("feature-status", { anchor: "top-start", x: L.ox + 8, y: L.oy + 8 }, () => {
+        ui.style(__l10nStyle("hud-v")).column("feature-status-lines", () => {
+          ui.label(status);
+          if (s.state.rush) para(`${tr("Spring left")} ${s.state.sourceLeft} · ${rushTime()}`, L.lw - 18, "body", "hud-rush-time");
+        }, { spacing: 3 });
+      });
+      freeY = rail.height / L.sc + 16;
+      freeH -= freeY;
+    }
     // the lesson card floats over the board
     if (game.mode === "learn" && game.level?.tutorial) {
       const cw = Math.min(L.lw - 16, L.shortLand ? Math.min(352, L.lw * 0.46) : 544);
@@ -484,7 +528,21 @@ function overlays(L: Layout): void {
     case "achievements": achievementsSheet(L); break;
     case "scores": scoresSheet(L); break;
     case "info": infoDrawer(L); break;
+    case "ruleChoice": ruleChoiceSheet(L); break;
   }
+}
+function ruleChoiceSheet(L: Layout): void {
+  const level = app.ruleChoice;
+  if (!level) return;
+  const variant = ruleReplayLevel(level);
+  dialogFrame("ruleChoice", levelName(level), L, 440, (w) => {
+    para(levelGoal(variant), w, "body");
+    const best = progress().challengesCompleted[variant.id];
+    if (best) para(`✓ ${tr("Rule replay cleared")} · ${tr("best {n}", { n: fmtInt(best.score) })}`, w, "body");
+    button({ id: "rule-replay", text: tr("Rule replay"), style: ["btn", "btn-primary"], act: () => startRuleReplay(level) }, w);
+    button({ id: "original-replay", text: tr("Original plot"), act: () => startLevel(level, "journey") }, w);
+    button({ id: "rule-choice-back", text: tr("Back"), act: () => closeOverlay("ruleChoice") }, w);
+  });
 }
 function pauseSheet(L: Layout): void {
   dialogFrame("pause", tr("Paused"), L, 384, (w) => {
@@ -498,28 +556,43 @@ function pauseSheet(L: Layout): void {
 function resultsSheet(L: Layout): void {
   const r = app.results;
   if (!r) { closeOverlay("results"); return; }
-  dialogFrame("results", tr(r.won ? "Well filled!" : "The water is spent"), L, 672, (w) => {
-    const pic = r.won ? art.won : art.lost;
+  const isRush = game.level?.rush;
+  const mixed = r.reason === "mixed-flows";
+  const replayWon = r.won && game.level?.id.startsWith("rule-journey-");
+  const heading = isRush ? tr("Rush complete") : r.reason === "markers-missed" ? tr("Marker missed") :
+    r.reason === "mixed-flows" ? tr("Channels mixed") : replayWon ? tr("Rule replay cleared") : tr(r.won ? "Well filled!" : "The water is spent");
+  dialogFrame("results", heading, L, 672, (w) => {
+    const pic = isRush ? null : r.won ? art.won : art.lost;
     if (pic && L.lh >= 480) artImage(pic, w, Math.max(110, Math.min(200, L.lh * 0.22)), "results-art");
     const reasons: Record<string, string> = {
       "target-filled": N("The well drank its fill of clean water."),
       "settled-dry": N("The water settled before reaching the well."),
       timeout: N("Time ran out — the flood stalled."),
       abandoned: N("Round abandoned."),
+      "markers-missed": N("The well filled, but a channel marker was missed."),
+      "rush-complete": N("The rush is over. Each collected marker scores one point."),
+      "rush-timeout": N("Time ran out before the spring dried. Each collected marker scores one point."),
+      "mixed-flows": N("The two flows met and spoiled the well."),
     };
-    para(reasons[r.reason] ? tr(reasons[r.reason]!) : r.reason, w, "dim", "results-reason");
-    table("score-table", [
+    const reason = reasons[r.reason] ? tr(reasons[r.reason]!) : r.reason;
+    const state = game.session?.state;
+    const mixCell = mixed ? state?.aux?.mixCell : null;
+    const location = mixCell != null && state ?
+      tr("Row {r} column {c}", { r: Math.floor(mixCell / state.w) + 1, c: mixCell % state.w + 1 }) : "";
+    para(location ? `${reason} · ${location}` : reason, w, "dim", "results-reason");
+    if (game.session?.state.aux) para(auxiliaryProgress(), w, "body", "results-secondary");
+    table("score-table", isRush ? [[tr("Markers"), fmtInt(r.score.markers ?? 0)]] : [
       [tr("Clean water"), fmtInt(r.score.cleanWater)],
       [tr("Terrain efficiency"), fmtInt(r.score.efficiency)],
       [tr("Speed"), fmtInt(r.score.speed)],
-      [tr("Contamination"), fmtInt(r.score.contamination)],
+      ...(!mixed ? [[tr("Contamination"), fmtInt(r.score.contamination)] as [string, string]] : []),
     ], w);
     rule(w);
     table("score-total", [[tr("Total"), fmtInt(r.score.total), "score-total"]], w);
     const bits: string[] = [];
     if (game.mode === "journey") bits.push(tr("Journey: {n} / {total} stages complete.", { n: Object.keys(progress().journeyCompleted).length, total: JOURNEY.length }));
     if (game.mode === "learn") bits.push(tr("Lessons: {n} / {total}.", { n: tutorialsDone().length, total: TUTORIALS.length }));
-    bits.push(tr("{clean} clean · {fouled} fouled · {digs} digs · tick {tick}.", { clean: fmtInt(r.deliveredClean), fouled: fmtInt(r.deliveredDirty), digs: r.movesUsed, tick: r.tick }));
+    if (!mixed) bits.push(tr("{clean} clean · {fouled} fouled · {digs} digs · tick {tick}.", { clean: fmtInt(r.deliveredClean), fouled: fmtInt(r.deliveredDirty), digs: r.movesUsed, tick: r.tick }));
     para(bits.join(" "), w, "dim", "results-progress");
     para(boardRank(), w, "dim", "results-compare");
     const lb = app.lb;
@@ -533,6 +606,7 @@ function resultsSheet(L: Layout): void {
     const next = nextLevel();
     const btns: Btn[] = [{ id: "btn-retry", text: tr("Retry"), style: ["btn", "btn-primary"], act: restartRound }];
     if (next) btns.push({ id: "btn-next-level", text: tr(game.mode === "learn" ? N("Next lesson") : N("Next stage")), act: () => startLevel(next, game.mode) });
+    if (game.mode === "journey" && r.won) btns.push({ id: "btn-rule-replay", text: tr("Rule replay"), act: () => startRuleReplay(game.level) });
     btns.push({ id: "btn-watch-replay", text: tr("Watch replay"), act: watchReplay });
     btns.push({ id: "btn-results-exit", text: tr("Back to title"), act: goTitle });
     flow("results-buttons", btns, w);
@@ -677,6 +751,10 @@ function boardName(id: string): string {
   if (id === "journey") return tr("Journey");
   let m;
   if ((m = /^daily-(.+)$/.exec(id))) return tr("Daily — {date}", { date: m[1]! });
+  if ((m = /^challenge-rule-(journey-\d+)$/.exec(id))) {
+    const original = JOURNEY.find((plot) => plot.id === m![1]);
+    if (original) return levelName(ruleReplayLevel(original));
+  }
   if ((m = /^challenge-(.+)$/.exec(id))) {
     const ch = CHALLENGES.find((c) => c.id === m![1]);
     return ch ? levelName(ch) : id;

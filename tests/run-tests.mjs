@@ -8,7 +8,7 @@ import {
 } from '../js/rules.js';
 import {
   TUTORIALS, JOURNEY, CHALLENGES, dailyLevel, practiceLevel, validateLevel,
-  autoSolve, findRoute, CONTENT_VERSION,
+  autoSolve, findRoute, CONTENT_VERSION, MARKER_CHALLENGE, RUSH_CHALLENGE, TWIN_CHALLENGE, VAPOR_CHALLENGE, ruleReplayLevel,
 } from '../js/content.js';
 import { makeRng, hashString } from '../js/rng.js';
 
@@ -317,6 +317,67 @@ test('fuzz: malformed commands never crash, hang, or produce NaN', () => {
 
 // ----------------------------------------------------------- content
 
+test('off-route markers are required even when the direct channel fills the well', () => {
+  const easy = createState(MARKER_CHALLENGE, MARKER_CHALLENGE.seed);
+  assert.ok(autoSolve(easy));
+  assert.ok(easy.deliveredClean >= easy.targetNeed);
+  assert.equal(easy.terminalReason, TERMINAL.MARKERS_MISSED);
+  const routed = createState(MARKER_CHALLENGE, MARKER_CHALLENGE.seed);
+  assert.ok(autoSolve(routed, MARKER_CHALLENGE.featureDigs));
+  assert.equal(routed.phase, PHASE.WON);
+  assert.equal(routed.collectedMarkers, 1);
+  assert.ok(easy.score.total < routed.score.total);
+});
+
+test('Rush Dig starts live and ranks by markers collected before the spring dries', () => {
+  const idle = createState(RUSH_CHALLENGE, RUSH_CHALLENGE.seed);
+  assert.equal(idle.phase, PHASE.FLOWING);
+  while (idle.phase === PHASE.FLOWING) applyCommand(idle, { id: `idle-${idle.tick}`, type: 'tick' });
+  assert.equal(idle.terminalReason, TERMINAL.RUSH_TIMEOUT);
+  assert.equal(idle.score.total, 0);
+  const fast = createState(RUSH_CHALLENGE, RUSH_CHALLENGE.seed);
+  assert.ok(autoSolve(fast, RUSH_CHALLENGE.featureDigs));
+  assert.equal(fast.score.total, 2);
+  assert.equal(fast.sourceLeft, 0);
+  assert.ok(fast.tick < idle.tick);
+});
+
+test('separate falling and rising streams must both reach their own inlet', () => {
+  for (const level of [TWIN_CHALLENGE, VAPOR_CHALLENGE]) {
+    const state = createState(level, level.seed);
+    const direction = level.aux.kind === 'vapor' ? -1 : 1;
+    for (const [i, [x, y]] of level.featureDigs.entries()) {
+      assert.ok(applyCommand(state, { id: `dig-${i}`, type: 'carve', x, y }).ok);
+    }
+    assert.equal(explainCarve(state, state.aux.source % state.w, Math.floor(state.aux.source / state.w)), INVALID.IS_SOURCE);
+    applyCommand(state, { id: 'release', type: 'release' });
+    applyCommand(state, { id: 'first', type: 'tick' });
+    assert.equal(state.aux.fill[state.aux.source + direction * state.w], 2);
+    assert.equal(state.aux.fill[state.aux.source - direction * state.w], 0);
+    while (state.phase === PHASE.FLOWING) applyCommand(state, { id: `step-${state.tick}`, type: 'tick' });
+    assert.equal(state.phase, PHASE.WON, level.id);
+    assert.ok(state.deliveredClean >= state.targetNeed);
+    assert.ok(state.aux.delivered >= state.aux.need);
+    assert.equal(state.aux.mixCell, null);
+    const replayed = replay(level, level.seed, state.commands);
+    assert.equal(stateHash(replayed), stateHash(state));
+  }
+});
+
+test('joining the channels spoils the well as soon as either pair meets', () => {
+  for (const level of [TWIN_CHALLENGE, VAPOR_CHALLENGE]) {
+    const state = createState(level, level.seed);
+    const adjacent = level.aux.kind === 'vapor' ? [6, 6] : [6, 2];
+    const digs = [[2, 2], adjacent, [3, 4], [4, 4], [5, 4]];
+    for (const [i, [x, y]] of digs.entries()) applyCommand(state, { id: `dig-${i}`, type: 'carve', x, y });
+    applyCommand(state, { id: 'release', type: 'release' });
+    while (state.phase === PHASE.FLOWING) applyCommand(state, { id: `step-${state.tick}`, type: 'tick' });
+    assert.equal(state.terminalReason, TERMINAL.MIXED, level.id);
+    assert.equal(Math.floor(state.aux.mixCell / state.w), 4);
+    assert.ok(state.lastEvents.some((event) => event.t === 'mixed'));
+  }
+});
+
 test('all shipped content passes the offline validator', () => {
   const all = [...TUTORIALS, ...JOURNEY, ...CHALLENGES];
   for (const lv of all) {
@@ -324,6 +385,19 @@ test('all shipped content passes the offline validator', () => {
     assert.ok(r.ok, `${lv.id}: ${r.problems.join('; ')}`);
   }
   assert.equal(JOURNEY.length, 40);
+});
+
+test('every Journey plot has a winnable rule replay with the same plot and tighter rules', () => {
+  for (const original of JOURNEY) {
+    const replay = ruleReplayLevel(original);
+    assert.equal(replay.id, `rule-${original.id}`);
+    assert.deepEqual(replay.cells, original.cells);
+    assert.equal(replay.seed, original.seed);
+    assert.equal(replay.targetNeed, original.targetNeed);
+    assert.ok(replay.carveBudget < original.carveBudget || (original.mechanics.midFlowCarve && !replay.mechanics.midFlowCarve));
+    const checked = validateLevel(replay);
+    assert.ok(checked.ok, `${replay.id}: ${checked.problems.join('; ')}`);
+  }
 });
 
 test('daily level is immutable for a given UTC day', () => {

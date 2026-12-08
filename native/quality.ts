@@ -10,8 +10,8 @@
 // terrestrial, galactic), at most 4×. The runtime owns what the old Graphics
 // panel did besides: Auto and the level choice, render scale and the
 // pixel-ratio cap, adaptive resolution and the frame-rate limit and readout.
-// The per-category overrides of the old panel are not offered (the runtime's
-// Options choose a level).
+// The game's level supplies the effect ceilings. The engine's Custom mode
+// applies the player's per-effect reductions to rendered frames.
 import { levelSettings, type GraphicsLevel, type LevelSettings, type QualityTier } from "starhermit:engine";
 import type { AntialiasMode } from "starhermit:scene";
 

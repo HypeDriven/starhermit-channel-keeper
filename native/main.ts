@@ -21,7 +21,7 @@ import { onAction, onPointerButton, onPointerMove, onTouch, primaryPointer, vibr
 import * as ui from "starhermit:ui";
 import { onPlayerChange, onSessionEnded } from "starhermit:platform";
 import { CELL, PHASE } from "../js/rules.js";
-import { ACHIEVEMENTS, CHALLENGES, CONTENT_VERSION, JOURNEY, TUTORIALS, dailyKey, dailyLevel, findRoute, practiceLevel } from "../js/content.js";
+import { ACHIEVEMENTS, CHALLENGES, CONTENT_VERSION, JOURNEY, TUTORIALS, dailyKey, dailyLevel, findRoute, practiceLevel, ruleReplayLevel } from "../js/content.js";
 import { Session } from "../js/session.js";
 import { loadBoards, loadSessionSnapshot, submitScore, unlockAchievement } from "../js/storage.js";
 import * as audio from "./audio.ts";
@@ -32,16 +32,16 @@ import * as render from "./render.ts";
 import { drawScreens } from "./screens.ts";
 import { initStyles } from "./style.ts";
 
-export type Level = (typeof JOURNEY)[number];
+export type Level = (typeof JOURNEY)[number] & { markers?: { x: number; y: number }[]; featureDigs?: number[][]; rush?: boolean; aux?: { kind: string; need: number } };
 export type Mode = "learn" | "journey" | "daily" | "practice" | "challenge";
 export type ScreenName = "title" | "modes" | "levels" | "play";
-export type OverlayName = "pause" | "results" | "settings" | "help" | "achievements" | "scores" | "info";
+export type OverlayName = "pause" | "results" | "settings" | "help" | "achievements" | "scores" | "info" | "ruleChoice";
 export interface Results {
-  won: boolean; reason: string; score: { cleanWater: number; efficiency: number; speed: number; contamination: number; total: number };
+  won: boolean; reason: string; score: { cleanWater: number; efficiency: number; speed: number; contamination: number; markers?: number; total: number };
   tick: number; movesUsed: number; invalidCount: number; deliveredClean: number; deliveredDirty: number; budgetLeft: number;
   sessionId: string; levelId: string; seed: number; durationMs: number;
 }
-interface RulesEvent { t: string; x?: number; y?: number; hard?: boolean; clean?: number; dirty?: number; won?: boolean; reason?: string }
+interface RulesEvent { t: string; x?: number; y?: number; hard?: boolean; clean?: number; dirty?: number; won?: boolean; reason?: string; count?: number }
 
 const STEP_MS = 1000 / 60;
 const now = (): number => frame().time;
@@ -61,6 +61,7 @@ export const app = {
   confirmErase: false,
   signedOut: false,
   practiceDiff: "easy",
+  ruleChoice: null as Level | null,
 };
 export const game = {
   session: null as Session | null,
@@ -111,11 +112,12 @@ function sound(name: string): void {
 }
 
 /** Level names are authored as "Stage n", "Mastery n", "Daily — date", "Practice — Easy". */
-export function levelName(lv: { name?: string } | null): string {
+export function levelName(lv: { name?: string; id?: string } | null): string {
   const name = (lv && lv.name) || "";
+  const prefix = lv?.id?.startsWith("rule-journey-") ? `${tr("Rule replay")} · ` : "";
   let m;
-  if ((m = /^Stage (\d+)$/.exec(name))) return tr("Stage {n}", { n: m[1]! });
-  if ((m = /^Mastery (\d+)$/.exec(name))) return tr("Mastery {n}", { n: m[1]! });
+  if ((m = /^Stage (\d+)$/.exec(name))) return prefix + tr("Stage {n}", { n: m[1]! });
+  if ((m = /^Mastery (\d+)$/.exec(name))) return prefix + tr("Mastery {n}", { n: m[1]! });
   if ((m = /^Daily — (.+)$/.exec(name))) return tr("Daily — {date}", { date: m[1]! });
   if ((m = /^Practice — (.+)$/.exec(name))) return tr("Practice — {level}", { level: tr(m[1]!) });
   return tr(name);
@@ -133,6 +135,8 @@ const CELL_KEYS: Record<number, string> = {
   [CELL.CONTAM]: N("foul pocket — contaminates water"),
   [CELL.SOURCE]: N("the spring"),
   [CELL.TARGET]: N("the well"),
+  [CELL.AUX_SOURCE]: N("secondary source"),
+  [CELL.AUX_TARGET]: N("secondary inlet"),
 };
 /** The cursor's cell in words (the old HUD line and board mirror). */
 export function cellInfo(x: number, y: number): string {
@@ -140,8 +144,11 @@ export function cellInfo(x: number, y: number): string {
   if (!s) return "";
   const i = y * s.w + x;
   const water = s.clean[i] + s.dirty[i];
+  const secondary = s.aux?.fill[i] ?? 0;
   const k = CELL_KEYS[s.cells[i]];
-  return `${k ? tr(k) : tr("unknown")}${water ? " · " + tr("{n} water", { n: water }) : ""}`;
+  const type = s.aux?.kind === "vapor" ? tr("Vapor") : tr("Amber flow");
+  return [k ? tr(k) : tr("unknown"), water ? tr("{n} water", { n: water }) : "",
+    secondary ? `${type} ${secondary}` : ""].filter(Boolean).join(" · ");
 }
 export function explainReason(r: string): string {
   const keys: Record<string, string> = {
@@ -226,6 +233,13 @@ export function startJourney(): void {
   const p = progress();
   startLevel(JOURNEY.find((l) => !p.journeyCompleted[l.id]) || JOURNEY[0]!, "journey");
 }
+export function showRuleChoice(level: Level): void {
+  app.ruleChoice = level;
+  openOverlay("ruleChoice");
+}
+export function startRuleReplay(level: Level | null): void {
+  if (level && progress().journeyCompleted[level.id]) startLevel(ruleReplayLevel(level) as Level, "challenge");
+}
 export function startPractice(): void {
   const seed = (Math.random() * 0xffffffff) >>> 0;
   startLevel(practiceLevel(app.practiceDiff, seed) as Level, "practice");
@@ -235,10 +249,15 @@ export function resumeSnapshot(): void {
   const snap = loadSessionSnapshot() as { levelId?: string; mode?: Mode; seed?: number } | null;
   const all = [...TUTORIALS, ...JOURNEY, ...CHALLENGES] as Level[];
   const lv = all.find((l) => l.id === snap?.levelId) ||
+    (snap?.levelId?.startsWith("rule-journey-") ? ruleReplaySnapshot(snap.levelId) : null) ||
     (snap?.levelId?.startsWith("daily") ? dailyLevel(new Date(platform.nowMs())) as Level : null) ||
     (snap ? practiceLevel("medium", snap.seed ?? 0) as Level : null);
   if (lv && snap) startLevel(lv, snap.mode || "practice", true);
   else toast(tr("Nothing to resume."));
+}
+function ruleReplaySnapshot(levelId: string): Level | null {
+  const original = JOURNEY.find((level) => `rule-${level.id}` === levelId) as Level | undefined;
+  return original ? ruleReplayLevel(original) as Level : null;
 }
 export function restartRound(): void {
   if (!game.level) return;
@@ -259,6 +278,9 @@ function handleEvents(events: RulesEvent[], state: Session["state"]): void {
         advanceTutorial("release");
         break;
       case "deliver": sound("deliver"); break;
+      case "aux-deliver": sound("deliver"); break;
+      case "mixed": sound("contaminate"); announce(tr("The two flows met and spoiled the well."), true); break;
+      case "marker": sound("hint"); toast(tr("Marker collected. Total {n}.", { n: e.count ?? 0 })); break;
       case "contaminate":
         sound("contaminate");
         announce(tr("Water fouled by a contaminant pocket!"), true);
@@ -341,7 +363,9 @@ export function doHint(): void {
   const s = game.session;
   if (!s || game.watching) return;
   // Hints use the same legality and route APIs as play; never a separate rulebook.
-  const route = findRoute(s.state.cells, s.state.w, s.state.h) as number[] | null;
+  const featureDigs = game.level?.featureDigs as [number, number][] | undefined;
+  const route: number[] | null = featureDigs?.map(([x, y]) => y * s.state.w + x) ??
+    findRoute(s.state.cells, s.state.w, s.state.h);
   if (!route) { toast(tr("No clean route exists from here — consider restarting.")); return; }
   const next = route.find((i) => s.state.cells[i] === CELL.SOIL || s.state.cells[i] === CELL.HARD);
   if (next == null) {
@@ -390,7 +414,10 @@ function advanceTutorial(action: string): void {
 
 // ------------------------------------------------------------------ outcomes
 function handleTerminal(results: Results): void {
-  sound(results.won ? "win" : "lose");
+  if (game.level?.rush) {
+    audio.event(results.score.total > 0 ? "win" : "lose");
+    app.caption = null;
+  } else sound(results.won ? "win" : "lose");
   applyResults(results);
   app.results = results;
   app.overlays = ["results"];
@@ -428,9 +455,11 @@ function applyResults(r: Results): void {
   };
   const p = progress();
   if (r.won) {
-    p.totalCleanWater += r.deliveredClean;
-    if (r.deliveredDirty === 0) p.cleanWins++;
-    unlock("first_flow");
+    if (!game.level?.rush) {
+      p.totalCleanWater += r.deliveredClean;
+      if (r.deliveredDirty === 0) p.cleanWins++;
+      unlock("first_flow");
+    }
     if (game.mode === "journey") {
       p.journeyBest[r.levelId] = Math.max(p.journeyBest[r.levelId] || 0, r.score.total);
       p.journeyCompleted[r.levelId] = { score: r.score.total, won: true };
@@ -447,7 +476,7 @@ function applyResults(r: Results): void {
       if (!p.dailyDays.includes(key)) p.dailyDays.push(key);
       if (p.dailyDays.length >= 3) unlock("streak_3");
     }
-    if (game.mode === "challenge") p.challengesCompleted[r.levelId] = { score: r.score.total };
+    if (game.mode === "challenge") p.challengesCompleted[r.levelId] = { score: Math.max(p.challengesCompleted[r.levelId]?.score ?? 0, r.score.total) };
     if (p.totalCleanWater >= 500) unlock("long_haul");
     if (p.cleanWins >= 10) unlock("purity_10");
   }

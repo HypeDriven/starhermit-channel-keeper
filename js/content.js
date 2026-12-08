@@ -201,7 +201,7 @@ export function validateLevel(level) {
   // Solve simulation: carve corridor greedily, release, run to terminal.
   if (reachable) {
     const st = createState(level, level.seed);
-    const solved = autoSolve(st);
+    const solved = autoSolve(st, level.featureDigs);
     if (!solved) problems.push('auto-solver failed to reach terminal state');
     else if (st.phase !== PHASE.WON) problems.push(`auto-solve ended in ${st.phase}/${st.terminalReason}`);
   }
@@ -212,9 +212,9 @@ export function validateLevel(level) {
  * Solver used by the validator and tests: carve the gravity-aware route,
  * release, tick to terminal. Returns true if a terminal phase was reached.
  */
-export function autoSolve(state) {
+export function autoSolve(state, featureDigs) {
   let n = 0;
-  const route = findRoute(state.cells, state.w, state.h);
+  const route = featureDigs?.map(([x, y]) => y * state.w + x) ?? findRoute(state.cells, state.w, state.h);
   if (!route) return false;
   for (const i of route) {
     const t = state.cells[i];
@@ -222,7 +222,7 @@ export function autoSolve(state) {
       applyCommand(state, { id: `solve-${n++}`, type: 'carve', x: i % state.w, y: Math.floor(i / state.w) });
     }
   }
-  applyCommand(state, { id: 'solve-release', type: 'release' });
+  if (state.phase === PHASE.EDITING) applyCommand(state, { id: 'solve-release', type: 'release' });
   let guard = state.maxTicks + 10;
   while (state.phase === PHASE.FLOWING && guard-- > 0) {
     applyCommand(state, { id: `solve-tick-${n++}`, type: 'tick' });
@@ -346,9 +346,87 @@ for (let i = 0; i < 40; i++) {
   JOURNEY.push(generateLevel(0xC0FFEE + i * 7919, `journey-${i + 1}`, name, journeyParams(i)));
 }
 
+export function ruleReplayLevel(level) {
+  const tightened = level.parCarves > 0 && level.parCarves < level.carveBudget;
+  return {
+    ...level,
+    id: `rule-${level.id}`,
+    carveBudget: tightened ? level.parCarves : level.carveBudget,
+    mechanics: tightened ? { ...level.mechanics } : { ...level.mechanics, midFlowCarve: false },
+    goal: tightened ? 'Fill the same well with a tighter dig budget.' : 'Plan the whole route before releasing the water.',
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Challenge mode — constrained goals.
 // ---------------------------------------------------------------------------
+
+const featureCells = { '#': CELL.ROCK, '.': CELL.SOIL, ':': CELL.HARD, '+': CELL.CHANNEL, m: CELL.CHANNEL,
+  S: CELL.SOURCE, W: CELL.TARGET, V: CELL.AUX_SOURCE, I: CELL.AUX_TARGET };
+
+function featureLevel(id, name, goal, rows, options) {
+  const w = rows[0].length, h = rows.length;
+  const markers = [];
+  const cells = rows.flatMap((row, y) => [...row].map((char, x) => {
+    if (char === 'm') markers.push({ x, y });
+    return featureCells[char];
+  }));
+  return {
+    id, name, goal, version: CONTENT_VERSION, seed: hashString(id),
+    w, h, cells, markers, sourceUnits: 56, targetNeed: 10,
+    parTicks: 80, maxTicks: 180, parCarves: options.carveBudget,
+    mechanics: { midFlowCarve: true, undoAllowed: false }, theme: 'aquifer', difficulty: 3,
+    ...options,
+  };
+}
+
+export const MARKER_CHALLENGE = featureLevel('chal-markers', 'Trail Marker', 'Pick up the channel marker before filling the well.', [
+  '#########',
+  '####S####',
+  '####.####',
+  '##m:.####',
+  '##+#.####',
+  '##+#+####',
+  '##+#+####',
+  '##++W####',
+  '#########',
+], { carveBudget: 4, featureDigs: [[4, 2], [4, 3], [3, 3]] });
+
+export const RUSH_CHALLENGE = featureLevel('chal-rush-dig', 'Rush Dig', 'The spring is already flowing. Dig toward the markers before it runs dry.', [
+  '#########',
+  '####S####',
+  '####+####',
+  '####+####',
+  '#m..+..m#',
+  '#+#####+#',
+  '#+#####+#',
+  '#W#######',
+  '#########',
+], { rush: true, markerNeed: 0, carveBudget: 4, featureDigs: [[3, 4], [2, 4], [5, 4], [6, 4]] });
+
+export const TWIN_CHALLENGE = featureLevel('chal-twin', 'Twin Inlets', 'Guide water to the well and amber flow to its inlet. Keep the two channels apart.', [
+  '#########',
+  '##S###V##',
+  '##.###.##',
+  '##+###+##',
+  '##+...+##',
+  '##.###.##',
+  '##+###+##',
+  '##W###I##',
+  '#########',
+], { carveBudget: 7, aux: { kind: 'amber', units: 32, need: 8 }, featureDigs: [[2, 2], [2, 5], [6, 2], [6, 5]] });
+
+export const VAPOR_CHALLENGE = featureLevel('chal-updraft', 'Updraft', 'Guide vapor up to the high inlet and water down to the well. Keep their channels apart.', [
+  '#########',
+  '##S###I##',
+  '##.###+##',
+  '##+###.##',
+  '##+...+##',
+  '##.###+##',
+  '##+###.##',
+  '##W###V##',
+  '#########',
+], { carveBudget: 7, theme: 'frost', aux: { kind: 'vapor', units: 32, need: 8 }, featureDigs: [[2, 2], [2, 5], [6, 6], [6, 3]] });
 
 export const CHALLENGES = [
   generateLevel(hashString('chal-moves-seed'), 'chal-moves', 'Shovel-Rationed', {
@@ -381,6 +459,10 @@ export const CHALLENGES = [
     budgetSlack: 3, sourceUnits: 80, targetNeed: 26, parTicks: 150, maxTicks: 380,
     theme: 'frost', difficulty: 5, mechanics: { midFlowCarve: true, undoAllowed: false },
   }, { goal: 'A field of foul pockets. Deliver every drop clean.' }),
+  MARKER_CHALLENGE,
+  RUSH_CHALLENGE,
+  TWIN_CHALLENGE,
+  VAPOR_CHALLENGE,
 ];
 
 // ---------------------------------------------------------------------------

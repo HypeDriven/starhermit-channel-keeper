@@ -12,6 +12,8 @@ export const CELL = Object.freeze({
   CONTAM: 4,  // contaminant pocket; open to water, dirties anything entering
   SOURCE: 5,  // water emitter
   TARGET: 6,  // destination; absorbs delivered water
+  AUX_SOURCE: 7,
+  AUX_TARGET: 8,
 });
 
 export const CELL_CAP = 4;      // water units a cell can hold
@@ -29,6 +31,10 @@ export const TERMINAL = Object.freeze({
   SETTLED_DRY: 'settled-dry',
   TIMEOUT: 'timeout',
   ABANDONED: 'abandoned',
+  MARKERS_MISSED: 'markers-missed',
+  RUSH_COMPLETE: 'rush-complete',
+  RUSH_TIMEOUT: 'rush-timeout',
+  MIXED: 'mixed-flows',
 });
 
 export const INVALID = Object.freeze({
@@ -54,7 +60,8 @@ const inBounds = (s, x, y) => x >= 0 && y >= 0 && x < s.w && y < s.h;
 
 /** True if water may occupy this cell type. */
 export function isOpenCell(t) {
-  return t === CELL.CHANNEL || t === CELL.CONTAM || t === CELL.TARGET || t === CELL.SOURCE;
+  return t === CELL.CHANNEL || t === CELL.CONTAM || t === CELL.TARGET || t === CELL.SOURCE ||
+    t === CELL.AUX_SOURCE || t === CELL.AUX_TARGET;
 }
 
 /**
@@ -74,6 +81,10 @@ export function createState(level, sessionSeed) {
   }
   if (sources.length === 0 || targets === 0) throw new Error('level lacks source/target');
   const n = level.w * level.h;
+  const markers = (level.markers || []).map(({ x, y }) => y * level.w + x);
+  if (level.aux && (!level.cells.includes(CELL.AUX_SOURCE) || !level.cells.includes(CELL.AUX_TARGET))) {
+    throw new Error('level lacks secondary source or inlet');
+  }
   return {
     v: RULES_VERSION,
     levelId: level.id,
@@ -86,7 +97,7 @@ export function createState(level, sessionSeed) {
     dirty: new Array(n).fill(0),
     seq: 0,                    // monotonic command counter
     tick: 0,                   // monotonic simulation tick
-    phase: PHASE.EDITING,
+    phase: level.rush ? PHASE.FLOWING : PHASE.EDITING,
     terminalReason: null,
     budget: level.carveBudget,
     movesUsed: 0,
@@ -106,6 +117,10 @@ export function createState(level, sessionSeed) {
     wHist: [0, 0],             // water-distribution hash history (stagnation)
     stagnant: 0,
     undoStack: [],             // serialized snapshots (not part of replay hash)
+    ...(markers.length ? { markers, collectedMarkers: 0, markerNeed: level.markerNeed ?? markers.length } : {}),
+    ...(level.rush ? { rush: true } : {}),
+    ...(level.aux ? { aux: { ...level.aux, source: level.cells.indexOf(CELL.AUX_SOURCE),
+      fill: new Array(n).fill(0), left: level.aux.units, delivered: 0, mixCell: null } } : {}),
   };
 }
 
@@ -119,6 +134,8 @@ export function snapshot(state) {
   c.lastEvents = state.lastEvents.slice();
   c.wHist = state.wHist.slice();
   c.mechanics = Object.assign({}, state.mechanics);
+  if (state.markers) c.markers = state.markers.slice();
+  if (state.aux) c.aux = { ...state.aux, fill: state.aux.fill.slice() };
   c.undoStack = [];
   return c;
 }
@@ -135,6 +152,8 @@ export function stateHash(state) {
     s.wHist.join(','), s.stagnant,
     s.terminalReason || '-',
   ];
+  if (s.markers) parts.push(s.markers.join(','), s.collectedMarkers, s.markerNeed, s.rush ? 'rush' : 'route');
+  if (s.aux) parts.push(s.aux.kind, s.aux.fill.join(','), s.aux.left, s.aux.delivered, s.aux.mixCell);
   const str = parts.join('|');
   let h = 0x811c9dc5 >>> 0;
   for (let i = 0; i < str.length; i++) {
@@ -151,8 +170,8 @@ export function explainCarve(state, x, y) {
   if (!Number.isInteger(x) || !Number.isInteger(y) || !inBounds(state, x, y)) return INVALID.OUT_OF_BOUNDS;
   const t = state.cells[idx(state, x, y)];
   if (t === CELL.ROCK) return INVALID.BLOCKED_ROCK;
-  if (t === CELL.SOURCE) return INVALID.IS_SOURCE;
-  if (t === CELL.TARGET) return INVALID.IS_TARGET;
+  if (t === CELL.SOURCE || t === CELL.AUX_SOURCE) return INVALID.IS_SOURCE;
+  if (t === CELL.TARGET || t === CELL.AUX_TARGET) return INVALID.IS_TARGET;
   if (t === CELL.CHANNEL || t === CELL.CONTAM) return INVALID.ALREADY_OPEN;
   const cost = t === CELL.HARD ? 2 : 1;
   if (state.budget < cost) return INVALID.NO_BUDGET;
@@ -347,6 +366,29 @@ function stepFlow(state, events) {
   }
 
   // 3. Apply deltas; handle contamination and target absorption.
+  const aux = state.aux;
+  if (aux) {
+    const next = stepAuxiliary(state, sideFirst);
+    moved ||= next.moved;
+    for (let i = 0; i < state.cells.length; i++) {
+      const oldWater = state.clean[i] + state.dirty[i];
+      const water = oldWater + dClean[i] + dDirty[i];
+      const secondary = next.fill[i];
+      const cell = state.cells[i];
+      if ((secondary > 0 && (water > 0 || oldWater > 0 || cell === CELL.TARGET || cell === CELL.SOURCE)) ||
+          (water > 0 && (aux.fill[i] > 0 || cell === CELL.AUX_TARGET || cell === CELL.AUX_SOURCE))) {
+        aux.mixCell ??= i;
+      }
+      if (cell === CELL.AUX_TARGET && secondary > 0) {
+        next.fill[i] = 0;
+        aux.delivered += secondary;
+        events.push({ t: 'aux-deliver', x: i % w, y: Math.floor(i / w), units: secondary });
+      }
+    }
+    aux.fill = next.fill;
+  }
+
+  const reachedMarkers = [];
   for (let i = 0; i < state.cells.length; i++) {
     let c = state.clean[i] + dClean[i];
     let d = state.dirty[i] + dDirty[i];
@@ -355,6 +397,12 @@ function stepFlow(state, events) {
       d += c;
       events.push({ t: 'contaminate', x: i % w, y: Math.floor(i / w), units: c });
       c = 0;
+    }
+    if (aux?.mixCell === i) { d += c; c = 0; }
+    if (c > 0 && state.markers?.includes(i)) {
+      reachedMarkers.push(i);
+      state.collectedMarkers++;
+      events.push({ t: 'marker', x: i % w, y: Math.floor(i / w), count: state.collectedMarkers });
     }
     if (t === CELL.TARGET && c + d > 0) {
       state.deliveredClean += c;
@@ -365,11 +413,23 @@ function stepFlow(state, events) {
     state.clean[i] = c;
     state.dirty[i] = d;
   }
+  if (reachedMarkers.length) state.markers = state.markers.filter((i) => !reachedMarkers.includes(i));
 
   events.push({ t: 'tick', tick: state.tick });
 
   // 4. Terminal checks.
-  if (state.deliveredClean >= state.targetNeed) {
+  if (aux && aux.mixCell !== null) {
+    events.push({ t: 'mixed', x: aux.mixCell % w, y: Math.floor(aux.mixCell / w) });
+    endState(state, PHASE.LOST, TERMINAL.MIXED, events);
+    return;
+  }
+  if (state.rush && (state.sourceLeft <= 0 || state.tick >= state.maxTicks)) {
+    endState(state, PHASE.WON, state.sourceLeft <= 0 ? TERMINAL.RUSH_COMPLETE : TERMINAL.RUSH_TIMEOUT, events);
+    return;
+  }
+  const wellFilled = state.deliveredClean >= state.targetNeed;
+  if (!state.rush && wellFilled && (!aux || aux.delivered >= aux.need) &&
+      (!state.markerNeed || state.collectedMarkers >= state.markerNeed)) {
     endState(state, PHASE.WON, TERMINAL.TARGET_FILLED, events);
     return;
   }
@@ -380,19 +440,57 @@ function stepFlow(state, events) {
   // Settlement: nothing moved (source empty or blocked, pools level), or the
   // water distribution is period-2 stagnant while the source is exhausted
   // and no delivery is happening (residual pools sloshing forever).
-  const deliveredNow = events.some((e) => e.t === 'deliver');
+  const deliveredNow = events.some((e) => e.t === 'deliver' || e.t === 'aux-deliver');
   let h2 = 0x811c9dc5 >>> 0;
   for (let i = 0; i < state.cells.length; i++) {
     h2 ^= state.clean[i] * 8 + state.dirty[i];
+    if (aux) h2 ^= aux.fill[i] << 6;
     h2 = Math.imul(h2, 0x01000193) >>> 0;
   }
-  if (state.sourceLeft <= 0 && !deliveredNow && h2 === state.wHist[1]) state.stagnant++;
+  if (state.sourceLeft <= 0 && (!aux || aux.left <= 0) && !deliveredNow && h2 === state.wHist[1]) state.stagnant++;
   else state.stagnant = 0;
   state.wHist[1] = state.wHist[0];
   state.wHist[0] = h2;
-  if (!moved || state.stagnant >= 6) {
-    endState(state, PHASE.LOST, TERMINAL.SETTLED_DRY, events);
+  if (!state.rush && (!moved || state.stagnant >= 6)) {
+    endState(state, PHASE.LOST, wellFilled && state.markerNeed ? TERMINAL.MARKERS_MISSED : TERMINAL.SETTLED_DRY, events);
   }
+}
+
+/** Gravity-first movement for the separate stream, including upward vapor. */
+function stepAuxiliary(state, sideFirst) {
+  const { aux, cells, w, h } = state;
+  const fill = aux.fill.slice();
+  const delta = new Array(fill.length).fill(0);
+  const direction = aux.kind === 'vapor' ? -1 : 1;
+  const emitted = Math.min(CELL_CAP - fill[aux.source], EMIT_PER_TICK, aux.left);
+  fill[aux.source] += emitted;
+  aux.left -= emitted;
+  let moved = emitted > 0;
+  const total = (i) => fill[i] + delta[i];
+  const move = (from, to, units) => {
+    const tile = cells[to];
+    if (!isOpenCell(tile) || tile === CELL.AUX_SOURCE || delta[to] < 0) return 0;
+    const amount = Math.min(units, CELL_CAP - total(to));
+    delta[from] -= amount;
+    delta[to] += amount;
+    moved ||= amount > 0;
+    return amount;
+  };
+  for (let row = 0; row < h; row++) {
+    const y = direction === 1 ? h - 1 - row : row;
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      let units = fill[i];
+      if (!units || cells[i] === CELL.AUX_TARGET) continue;
+      if (y + direction >= 0 && y + direction < h &&
+          move(i, i + w * direction, Math.min(2, units))) continue;
+      for (const dx of [sideFirst, -sideFirst]) {
+        if (!units) break;
+        if (x + dx >= 0 && x + dx < w && total(i) > total(i + dx)) units -= move(i, i + dx, 1);
+      }
+    }
+  }
+  return { fill: fill.map((units, i) => units + delta[i]), moved };
 }
 
 // targetNeed is a plain field set at creation; nothing else to bind.
@@ -424,7 +522,11 @@ function endState(state, phase, reason, events) {
  * Score breakdown — integers everywhere; formatting is presentation-only.
  */
 export function scoreBreakdown(state) {
-  const clean = state.deliveredClean * 10;
+  if (state.rush) {
+    const markers = state.collectedMarkers || 0;
+    return { cleanWater: 0, efficiency: 0, speed: 0, contamination: 0, markers, total: markers };
+  }
+  const clean = (state.markerNeed ? Math.min(state.deliveredClean, state.targetNeed) : state.deliveredClean) * 10;
   const efficiency = Math.max(0, state.budget) * 25;
   const speed = state.phase === PHASE.WON ? Math.max(0, state.parTicks - state.tick) * 5 : 0;
   const contamination = -(state.deliveredDirty * 15);
