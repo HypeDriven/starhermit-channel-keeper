@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:00:58.974908+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-08T06:43:38.219447+00:00",
+    "coverArtUpdatedAt": "2026-12-08T13:49:17.221151+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-08T06:43:38.205347+00:00",
+      "deployedAt": "2026-12-08T13:49:17.205857+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.58.0",
+      "engineVersion": "1.59.0",
       "deployWarning": null
     },
     "description": "Dig channels to guide spring water into a well while avoiding contamination and conserving your dig budget.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-08T06:43:38.298Z",
-  "sourceCommit": "4be928573e32a42b6017c933dec11b71e7cb2d60",
-  "bytesReceived": 3138489,
-  "archiveSha256": "f60e2e86a55c201fcd21510a1ec815e804ad6a25a83d3e7d9297a06187661013",
+  "publishedAt": "2026-12-08T13:49:17.381Z",
+  "sourceCommit": "dc6fe3e1acf6d718e0311901f8af78e0f456f164",
+  "bytesReceived": 3138475,
+  "archiveSha256": "c80f0e723656fd44d7565cab3a943dd683ecc8bb5a82f25933ecbd3869f3b848",
   "indexSha256": "55766fc2ef3b8ec2f3c6a3dedd3dbe4fa465a6275eda75371bef2eed32f0ee80",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 3138489,
+    "bytesReceived": 3138475,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.58.0",
+    "engineVersion": "1.59.0",
     "deployWarning": null
   },
   "liveVerification": {
